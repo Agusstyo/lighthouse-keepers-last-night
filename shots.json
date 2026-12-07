@@ -1,5 +1,1 @@
-[
-  { "name": "1-start.jpg", "query": "?shot=start&seed=1" },
-  { "name": "2-play.jpg", "query": "?shot=play&seed=1" },
-  { "name": "3-end.jpg", "query": "?shot=end&seed=1" }
-]
+[{"name":"1-platform.jpg","query":"?shot=platform&seed=1"},{"name":"2-carriage.jpg","query":"?shot=carriage&seed=1"},{"name":"3-baggage.jpg","query":"?shot=baggage&seed=1"},{"name":"4-ending.jpg","query":"?shot=ending&seed=1"}]
