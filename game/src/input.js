@@ -1,46 +1,53 @@
-// Pointer + keyboard input for the point-and-click stage. Clicks are
-// reported in logical 1280x480 coordinates; the main loop decides what
-// they mean (dialogue choice, inventory slot, hotspot, button).
+// Keyboard and pointer input. Held keys give a steering direction; one-shot presses (start or
+// restart, pause) are queued as bit flags and taken once by the loop, so a press between two
+// frames is never lost and never counted twice.
 
-export function createInput(canvas, toLogical) {
-  const queue = [];
-  let hoverPoint = null;
+export const ACTION_CONFIRM = 1;
+export const ACTION_PAUSE = 2;
 
-  function point(event) {
-    return toLogical(event.clientX, event.clientY);
-  }
+const LEFT = new Set(['ArrowLeft', 'KeyA']);
+const RIGHT = new Set(['ArrowRight', 'KeyD']);
+const CONFIRM = new Set(['Space', 'Enter']);
+const PAUSE = new Set(['KeyP', 'Escape']);
 
-  canvas.addEventListener('pointerdown', (event) => {
-    const p = point(event);
-    queue.push({ type: 'click', x: p.x, y: p.y, button: event.button, right: event.button === 2 });
-    event.preventDefault();
-  });
-  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
-  canvas.addEventListener('pointermove', (event) => {
-    hoverPoint = point(event);
-  });
+export function createInput(target) {
+  let left = false;
+  let right = false;
+  let actions = 0;
+
   window.addEventListener('keydown', (event) => {
-    if (event.repeat) return;
-    if (event.code === 'KeyH') queue.push({ type: 'hint' });
-    else if (event.code === 'KeyM') queue.push({ type: 'sound' });
-    else if (event.code === 'Digit1') queue.push({ type: 'choice', index: 0 });
-    else if (event.code === 'Digit2') queue.push({ type: 'choice', index: 1 });
-    else if (event.code === 'Digit3') queue.push({ type: 'choice', index: 2 });
-    else if (event.code === 'KeyR') queue.push({ type: 'restart' });
-    else if (event.code === 'Escape') queue.push({ type: 'deselect' });
-    else return;
+    if (LEFT.has(event.code)) left = true;
+    else if (RIGHT.has(event.code)) right = true;
+    else if (CONFIRM.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_CONFIRM;
+    } else if (PAUSE.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_PAUSE;
+    } else return;
     event.preventDefault();
+  });
+  window.addEventListener('keyup', (event) => {
+    if (LEFT.has(event.code)) left = false;
+    else if (RIGHT.has(event.code)) right = false;
+  });
+  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
+  window.addEventListener('blur', () => {
+    left = false;
+    right = false;
+  });
+  target.addEventListener('pointerdown', () => {
+    actions |= ACTION_CONFIRM;
   });
 
   return {
-    take() {
-      const out = queue.splice(0, queue.length);
-      return out;
+    /** -1 for left, 1 for right, 0 for neither or both. */
+    direction() {
+      return (right ? 1 : 0) - (left ? 1 : 0);
     },
-    hover() { return hoverPoint; },
+    /** The one-shot presses since the last call, as ACTION_* flags. */
+    takeActions() {
+      const taken = actions;
+      actions = 0;
+      return taken;
+    },
   };
-}
-
-export function hit(rect, x, y) {
-  return rect && x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
 }

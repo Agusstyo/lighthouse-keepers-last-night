@@ -1,58 +1,50 @@
-// Boot and loop for The Night Train to Malang. ?seed=N fixes the decorative
-// randomness (default 1). ?shot=platform|carriage|baggage|ending stages a
-// reachable mid-game moment, paints twice and sets window.__shotReady.
-import { createGame } from './world.js';
-import { createRenderer, SCREEN_ENDING, SCREEN_PLAY, ui } from './render.js';
-import { createInput, hit } from './input.js';
+// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
+// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
+// moves between four screens: title, play, paused and game over.
+//
+// ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
+// instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
+import { BEST_KEY, LIVES, STEP } from './config.js';
+import { createRandom } from './random.js';
+import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
+import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
+import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
+
+/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
+const MAX_FRAME = 0.25;
 
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : 1;
+const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
 
 const canvas = document.getElementById('game');
 const status = document.getElementById('status');
-const game = createGame();
-const renderer = createRenderer(canvas, seed);
+const world = createWorld(createRandom(seed));
+const renderer = createRenderer(canvas);
 
-// Tiny WebAudio blips; created lazily on the first user gesture.
-let audio = null;
-function beep(freq, dur = 0.08, type = 'sine') {
-  if (!game.state.sound) return;
+function readBest() {
   try {
-    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.type = type; osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.12, audio.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + dur);
-    osc.connect(gain); gain.connect(audio.destination);
-    osc.start(); osc.stop(audio.currentTime + dur);
-  } catch { /* sound is decoration; never break play */ }
+    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
+  } catch {
+    return 0;
+  }
 }
 
-function feedback(kind) {
-  if (kind === 'solve') { beep(660, 0.12, 'triangle'); setTimeout(() => beep(880, 0.14, 'triangle'), 90); }
-  else if (kind === 'pickup') beep(520, 0.09, 'triangle');
-  else if (kind === 'talk') beep(440, 0.07);
-  else if (kind === 'move') beep(330, 0.1);
-  else if (kind === 'end') { beep(523, 0.16, 'triangle'); setTimeout(() => beep(784, 0.2, 'triangle'), 140); }
-  else beep(300, 0.05);
-}
-
-function announce() {
-  const s = game.state;
-  status.textContent = s.scene === 'ending'
-    ? `Case closed. Score ${game.score().total}.`
-    : `${s.objective}. Puzzles ${s.puzzles} of 6. ${s.narration}`;
+function saveBest(value) {
+  try {
+    window.localStorage.setItem(BEST_KEY, String(value));
+  } catch {
+    // Storage can be off (private windows): the best score then lasts this visit only.
+  }
 }
 
 function runShot(name) {
-  const screen = stageShot(name, game);
+  const scene = stageShot(name, world);
   let painted = 0;
   function paint() {
-    renderer.draw(game.state, screen === 'ending' ? SCREEN_ENDING : SCREEN_PLAY, game);
+    renderer.draw(world.state, scene.screen, scene.best);
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -61,67 +53,80 @@ function runShot(name) {
 }
 
 function runGame() {
-  const input = createInput(canvas, renderer.toLogical);
+  const input = createInput(canvas);
+  let screen = SCREEN_TITLE;
+  let best = readBest();
+  let accumulator = 0;
   let last = performance.now();
-  let announced = '';
 
-  function handleClick(ev) {
-    const s = game.state;
-    if (s.scene === 'ending') {
-      if (hit(ui.playAgain, ev.x, ev.y)) { game.reset(); feedback('move'); }
+  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
+  function announce(message) {
+    status.textContent = message;
+  }
+
+  function startGame() {
+    world.reset();
+    accumulator = 0;
+    screen = SCREEN_PLAY;
+    announce(`Playing. ${LIVES} lives.`);
+  }
+
+  function endGame() {
+    screen = SCREEN_OVER;
+    if (world.state.score > best) {
+      best = world.state.score;
+      saveBest(best);
+    }
+    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
+  }
+
+  function handleActions() {
+    const actions = input.takeActions();
+    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
+    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
+      screen = SCREEN_PAUSED;
+      announce('Paused.');
+    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
+      screen = SCREEN_PLAY;
+      announce('Playing.');
+    }
+  }
+
+  function step() {
+    if (screen === SCREEN_TITLE) {
+      world.step(STEP, 0, true);
       return;
     }
-    if (hit(ui.hintBtn, ev.x, ev.y)) { feedback(game.useHint()); return; }
-    if (hit(ui.soundBtn, ev.x, ev.y)) { s.sound = !s.sound; feedback('none'); return; }
-    if (s.dialogue) {
-      for (const c of ui.choices) {
-        if (hit(c, ev.x, ev.y)) { feedback(game.choose(c.index)); return; }
-      }
-      return; // modal: dialogue first
-    }
-    for (const slot of ui.slots) {
-      if (hit(slot, ev.x, ev.y)) {
-        feedback(ev.right ? game.examineItem(slot.id) : game.clickItem(slot.id));
-        return;
-      }
-    }
-    if (ev.right) return;
-    // topmost hotspot last in list order wins overlaps (coat over door7)
-    const list = game.hotspots();
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      if (hit(list[i], ev.x, ev.y)) { feedback(game.clickHotspot(list[i].id)); return; }
-    }
+    const events = world.step(STEP, input.direction(), false);
+    if (events & EVENT_OVER) endGame();
+    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
   }
 
   function frame(now) {
     requestAnimationFrame(frame);
-    const dt = Math.min((now - last) / 1000, 0.25);
+    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
     last = now;
-    const s = game.state;
-    if (s.scene !== 'ending') s.elapsed += dt;
-    for (const ev of input.take()) {
-      if (ev.type === 'click') handleClick(ev);
-      else if (ev.type === 'hint' && s.scene !== 'ending') feedback(game.useHint());
-      else if (ev.type === 'sound') { s.sound = !s.sound; }
-      else if (ev.type === 'choice' && s.dialogue) feedback(game.choose(ev.index));
-      else if (ev.type === 'deselect') { s.selected = null; }
-      else if (ev.type === 'restart' && s.scene === 'ending') game.reset();
-    }
-    // hover tracking for hotspot highlight
-    const hp = input.hover();
-    s.hover = null;
-    if (hp && !s.dialogue && s.scene !== 'ending') {
-      const list = game.hotspots();
-      for (let i = list.length - 1; i >= 0; i -= 1) {
-        if (hit(list[i], hp.x, hp.y)) { s.hover = list[i].id; break; }
+    handleActions();
+    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
+      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
+        step();
+        accumulator -= STEP;
       }
+    } else {
+      accumulator = 0;
     }
-    renderer.draw(s, s.scene === 'ending' ? SCREEN_ENDING : SCREEN_PLAY, game);
-    const line = `${s.objective}|${s.puzzles}|${s.narration}`;
-    if (line !== announced) { announced = line; announce(); }
+    renderer.draw(world.state, screen, best);
   }
 
-  announce();
+  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && screen === SCREEN_PLAY) {
+      screen = SCREEN_PAUSED;
+      announce('Paused.');
+    }
+  });
+
+  announce('Block Dodger. Press Space or click to start.');
   requestAnimationFrame(frame);
 }
 
