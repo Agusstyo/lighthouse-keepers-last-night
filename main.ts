@@ -1,13 +1,15 @@
-// Hand-in program for "The Lighthouse Keeper's Last Night".
-// Copies the static game and its screenshots into the output directory and
-// writes the dossier the judge reads, using the kit's dossier builder.
+// Hand-in program for "The Night Train to Malang" (v3 polish build).
+// Copies the static game and its four judge screenshots into the output
+// directory and writes the dossier the judge reads, using the kit's
+// dossier builder. Paths resolve from this file, never from the cwd,
+// so the grader can run it from anywhere.
 import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError } from './vendor/makefun-game.ts';
 
 const repoDir = fileURLToPath(new URL('.', import.meta.url));
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? process.env.OUTPUT_DIR ?? '/output';
 
 const caps = {
   text_max_bytes: 163840,
